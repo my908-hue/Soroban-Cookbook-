@@ -12,7 +12,12 @@ jobs:
       contents: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+
+      # Block deployment on broken internal links. External links are
+      # checked separately in docs-quality.yml and never block a deploy.
+      - name: Check internal links
+        run: python3 scripts/check_book_links.py --root book/src --baseline book/linkcheck-baseline.txt
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

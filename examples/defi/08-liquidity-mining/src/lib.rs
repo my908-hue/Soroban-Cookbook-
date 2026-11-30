@@ -6,29 +6,30 @@
 //!
 //! ## Architecture
 //!
-//! ```
+//! ```text
 //! Admin
-//!  ├── add_pool(pool_id, lp_token, reward_token, reward_rate)
-//!  └── set_reward_rate(pool_id, new_rate)
+//!  - add_pool(pool_id, lp_token, reward_token, reward_rate)
+//!  - set_reward_rate(pool_id, new_rate)
 //!
 //! User
-//!  ├── stake(pool_id, amount)       — deposit LP tokens
-//!  ├── unstake(pool_id, amount)     — withdraw LP tokens
-//!  └── harvest(pool_id)             — claim accumulated reward tokens
+//!  - stake(pool_id, amount)       - deposit LP tokens
+//!  - unstake(pool_id, amount)     - withdraw LP tokens
+//!  - harvest(pool_id)             - claim accumulated reward tokens
 //! ```
 //!
 //! ## Reward Maths
 //!
 //! The contract uses the standard "reward-per-share accumulator" pattern:
 //!
-//! ```
+//! ```text
 //! acc_reward_per_share += elapsed_ledgers * reward_rate / total_staked
 //! user_pending          = user_staked * acc_reward_per_share - user_reward_debt
 //! ```
 //!
 //! This gives O(1) updates regardless of the number of stakers.
 
-#![no_std]
+#![cfg_attr(target_family = "wasm", no_std)]
+#![allow(deprecated)]
 
 use soroban_sdk::{contract, contractimpl, contracttype, token, Address, Env, Symbol};
 
@@ -109,6 +110,7 @@ impl LiquidityMining {
         if env.storage().instance().has(&DataKey::Admin) {
             panic!("Already initialized");
         }
+        admin.require_auth();
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.events()
             .publish((Symbol::new(&env, "initialized"),), admin);
@@ -134,6 +136,9 @@ impl LiquidityMining {
         }
         if reward_rate <= 0 || reward_rate > MAX_REWARD_RATE {
             panic!("Invalid reward rate");
+        }
+        if lp_token == reward_token {
+            panic!("Reward token must differ from stake token");
         }
 
         let pool = PoolInfo {
@@ -212,11 +217,6 @@ impl LiquidityMining {
         let pending = Self::calc_pending(&pool, &info);
         info.pending_rewards = info.pending_rewards.checked_add(pending).expect("Overflow");
 
-        // Pull LP tokens from user
-        let lp_client = token::Client::new(&env, &pool.lp_token);
-        lp_client.transfer(&user, env.current_contract_address(), &amount);
-
-        // Update state
         info.staked = info.staked.checked_add(amount).expect("Overflow");
         info.reward_debt = info
             .staked
@@ -228,6 +228,9 @@ impl LiquidityMining {
 
         Self::save_pool(&env, pool_id, &pool);
         Self::save_user(&env, pool_id, &user, &info);
+
+        let lp_client = token::Client::new(&env, &pool.lp_token);
+        lp_client.transfer(&user, env.current_contract_address(), &amount);
 
         env.events()
             .publish((Symbol::new(&env, "staked"),), (pool_id, user, amount));
@@ -268,12 +271,11 @@ impl LiquidityMining {
 
         pool.total_staked = pool.total_staked.checked_sub(amount).expect("Underflow");
 
-        // Return LP tokens to user
-        let lp_client = token::Client::new(&env, &pool.lp_token);
-        lp_client.transfer(&env.current_contract_address(), &user, &amount);
-
         Self::save_pool(&env, pool_id, &pool);
         Self::save_user(&env, pool_id, &user, &info);
+
+        let lp_client = token::Client::new(&env, &pool.lp_token);
+        lp_client.transfer(&env.current_contract_address(), &user, &amount);
 
         env.events()
             .publish((Symbol::new(&env, "unstaked"),), (pool_id, user, amount));
@@ -297,7 +299,7 @@ impl LiquidityMining {
             panic!("Nothing to harvest");
         }
 
-        // Reset pending state
+        // Reset pending state before the token call.
         info.pending_rewards = 0;
         info.reward_debt = info
             .staked
@@ -305,12 +307,11 @@ impl LiquidityMining {
             .expect("Overflow")
             / PRECISION;
 
-        // Transfer reward tokens to user
-        let reward_client = token::Client::new(&env, &pool.reward_token);
-        reward_client.transfer(&env.current_contract_address(), &user, &total_claimable);
-
         Self::save_pool(&env, pool_id, &pool);
         Self::save_user(&env, pool_id, &user, &info);
+
+        let reward_client = token::Client::new(&env, &pool.reward_token);
+        reward_client.transfer(&env.current_contract_address(), &user, &total_claimable);
 
         env.events().publish(
             (Symbol::new(&env, "harvested"),),
@@ -337,7 +338,7 @@ impl LiquidityMining {
         let info = Self::load_user(&env, pool_id, &user);
 
         // Simulate what update_pool would do
-        let simulated_acc = if pool.total_staked > 0 {
+        let simulated_acc = if pool.total_staked > 0 && pool.active {
             let elapsed = (env.ledger().sequence() - pool.last_update_ledger) as i128;
             let reward = elapsed.checked_mul(pool.reward_rate).expect("Overflow");
             pool.acc_reward_per_share
@@ -372,7 +373,7 @@ impl LiquidityMining {
         if current_ledger <= pool.last_update_ledger {
             return;
         }
-        if pool.total_staked > 0 {
+        if pool.total_staked > 0 && pool.active {
             let elapsed = (current_ledger - pool.last_update_ledger) as i128;
             let reward = elapsed.checked_mul(pool.reward_rate).expect("Overflow");
             pool.acc_reward_per_share = pool
