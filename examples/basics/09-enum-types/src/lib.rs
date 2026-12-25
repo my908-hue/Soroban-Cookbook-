@@ -1,3 +1,4 @@
+#![allow(deprecated)]
 //! # Enum Patterns in Soroban
 //!
 //! This example demonstrates various enum patterns in Soroban smart contracts:
@@ -16,7 +17,7 @@
 //! - Using match statements with enums
 //! - Exhaustive pattern matching
 
-#![no_std]
+#![cfg_attr(target_family = "wasm", no_std)]
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, symbol_short, vec, Address, Env, Symbol,
     Vec,
@@ -187,12 +188,54 @@ pub struct EnumContract;
 
 #[contractimpl]
 impl EnumContract {
+    /// Set the demo balance for an address.
+    pub fn set_balance(env: Env, account: Address, balance: i128) -> Result<(), ContractError> {
+        if balance < 0 {
+            return Err(ContractError::InvalidAmount);
+        }
+        env.storage()
+            .instance()
+            .set(&(symbol_short!("balance"), account), &balance);
+        Ok(())
+    }
+
+    /// Get the demo balance for an address.
+    pub fn get_balance(env: Env, account: Address) -> i128 {
+        env.storage()
+            .instance()
+            .get(&(symbol_short!("balance"), account))
+            .unwrap_or(0)
+    }
+
+    /// Set an operation-specific limit for this demo contract.
+    pub fn set_operation_limit(
+        env: Env,
+        operation: TransactionType,
+        limit: i128,
+    ) -> Result<(), ContractError> {
+        if limit <= 0 {
+            return Err(ContractError::InvalidAmount);
+        }
+        env.storage()
+            .instance()
+            .set(&(symbol_short!("limit"), operation as u32), &limit);
+        Ok(())
+    }
+
+    fn operation_limit(env: &Env, operation: TransactionType, default: i128) -> i128 {
+        env.storage()
+            .instance()
+            .get(&(symbol_short!("limit"), operation as u32))
+            .unwrap_or(default)
+    }
+
     /// Initialize contract with default state
     pub fn initialize(env: Env, admin: Address) -> Result<(), ContractError> {
         // Check if already initialized
         if env.storage().instance().has(&symbol_short!("state")) {
             return Err(ContractError::ContractAlreadyInitialized);
         }
+        admin.require_auth();
 
         // Set initial state
         env.storage()
@@ -233,8 +276,10 @@ impl EnumContract {
         user: Address,
         role: UserRole,
     ) -> Result<(), ContractError> {
+        admin.require_auth();
+
         // Validate admin role
-        let admin_role = Self::get_user_role(env.clone(), admin);
+        let admin_role = Self::get_user_role(env.clone(), admin.clone());
         if admin_role != UserRole::Owner && admin_role != UserRole::Admin {
             return Err(ContractError::InsufficientRole);
         }
@@ -369,87 +414,87 @@ impl EnumContract {
     // ---------------------------------------------------------------------------
 
     fn validate_transfer(
-        _env: Env,
+        env: Env,
         amount: i128,
-        _to: Address,
+        to: Address,
     ) -> Result<ValidationResult, ContractError> {
         if amount <= 0 {
             return Ok(ValidationResult::Failure);
         }
-
-        // Check balance (simplified)
-        if amount > 1000 {
+        let balance = Self::get_balance(env.clone(), to.clone());
+        let limit = Self::operation_limit(&env, TransactionType::Transfer, 1000);
+        if amount > limit || amount > balance {
             return Ok(ValidationResult::Failure);
         }
-
+        Self::set_balance(env, to, balance - amount)?;
         Ok(ValidationResult::Success)
     }
 
     fn validate_deposit(
-        _env: Env,
+        env: Env,
         amount: i128,
-        _to: Address,
+        to: Address,
     ) -> Result<ValidationResult, ContractError> {
         if amount <= 0 {
             return Ok(ValidationResult::Failure);
         }
-
-        // Check deposit limit (simplified)
-        if amount > 5000 {
+        let limit = Self::operation_limit(&env, TransactionType::Deposit, 5000);
+        if amount > limit {
             return Ok(ValidationResult::Failure);
         }
-
+        let balance = Self::get_balance(env.clone(), to.clone());
+        Self::set_balance(env, to, balance + amount)?;
         Ok(ValidationResult::Success)
     }
 
     fn validate_withdraw(
-        _env: Env,
+        env: Env,
         amount: i128,
-        _to: Address,
+        to: Address,
     ) -> Result<ValidationResult, ContractError> {
         if amount <= 0 {
             return Ok(ValidationResult::Failure);
         }
-
-        // Check withdraw limit (simplified)
-        if amount > 10000 {
+        let balance = Self::get_balance(env.clone(), to.clone());
+        let limit = Self::operation_limit(&env, TransactionType::Withdraw, 10000);
+        if amount > limit || amount > balance {
             return Ok(ValidationResult::Failure);
         }
-
+        Self::set_balance(env, to, balance - amount)?;
         Ok(ValidationResult::Success)
     }
 
     fn validate_mint(
-        _env: Env,
+        env: Env,
         amount: i128,
-        _to: Address,
+        to: Address,
     ) -> Result<ValidationResult, ContractError> {
         if amount <= 0 {
             return Ok(ValidationResult::Failure);
         }
-
-        // Check mint limit (simplified)
-        if amount > 1000000 {
+        let limit = Self::operation_limit(&env, TransactionType::Mint, 1_000_000);
+        if amount > limit {
             return Ok(ValidationResult::Failure);
         }
-
+        let balance = Self::get_balance(env.clone(), to.clone());
+        Self::set_balance(env, to, balance + amount)?;
         Ok(ValidationResult::Success)
     }
 
     fn validate_burn(
-        _env: Env,
+        env: Env,
         amount: i128,
-        _to: Address,
+        to: Address,
     ) -> Result<ValidationResult, ContractError> {
         if amount <= 0 {
             return Ok(ValidationResult::Failure);
         }
-
-        // Check burn limit (simplified)
-        if amount > 500000 {
+        let balance = Self::get_balance(env.clone(), to.clone());
+        let limit = Self::operation_limit(&env, TransactionType::Burn, 500000);
+        if amount > limit || amount > balance {
             return Ok(ValidationResult::Failure);
         }
-
+        Self::set_balance(env, to, balance - amount)?;
         Ok(ValidationResult::Success)
     }
 }

@@ -62,11 +62,11 @@ cargo test -p timelock
 
 Build as WASM:
 ```bash
-cargo build --target wasm32-unknown-unknown --release
+cargo build --target wasm32v1-none --release
 ```
 
-## 📚 Related Examples
+## 🍔 Further Examples
 
 - [01-multi-party-auth](../01-multi-party-auth/) — Multi-party authorization patterns
 - [Governance Examples](../../governance/) — DAOs and voting systems that use timelocks
-- [Advanced Examples](../) — Other complex patterns
+- [Advanced Examples)](../) — Other complex patterns
